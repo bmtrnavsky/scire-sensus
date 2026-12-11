@@ -4,6 +4,46 @@ Personal knowledge RAG: ingest a Markdown vault + PDF library into Postgres/pgve
 
 *Scire sensus* (SKEE-reh SEN-soos): Latin for "to know through the senses / perception". A retrieval layer that lets an agent query what you have read and written.
 
+**In one line: point it at your notes and PDFs, and an agent gets passages back with a file path and a page number attached, so it can cite instead of guess.**
+
+## What it does
+
+- **Ingests** a Markdown vault and a PDF library into Postgres with pgvector: heading-aware chunking, per-file transactions, content-hash skip, purge guards.
+- **Serves** five tools over HTTP on `127.0.0.1:5556`: hybrid search with reranking, pure vector search, a time-bound daily-notes slice, and two isolated research-corpus tools.
+- **Measures** itself: a 30-query golden set with answer-phrase judgments scores hit@k and MRR for every candidate change before it ships.
+
+## Install
+
+Requirements:
+
+- Python 3.10 or newer
+- Postgres 15+ with the [pgvector](https://github.com/pgvector/pgvector) extension available
+- `pdftotext` (poppler) for PDF ingest; `tesseract` only if you have scanned PDFs
+- An OpenRouter API key for embeddings (and Cohere, if you enable reranking)
+
+Two things are easy to get wrong: schema order matters (`schema.sql`, then `research_schema.sql` if you want the isolated corpus, then `migrations/002_native_fts.sql`), and `VAULT_ROOT` / `PDF_ROOT_DIR` must point at real folders before the first ingest, or the purge guards will refuse the run rather than delete anything.
+
+```bash
+# 1. Postgres with pgvector, e.g.
+createdb ragdb
+psql -d ragdb -c "CREATE EXTENSION vector;"
+
+# 2. Schema (order matters)
+psql -d ragdb -f schema.sql
+psql -d ragdb -f research_schema.sql             # optional: isolated research corpus
+psql -d ragdb -f migrations/002_native_fts.sql   # 001 was squashed into schema.sql
+
+# 3. Configure
+cp .env.example .env        # fill in DB_DSN + OPENROUTER_API_KEY
+# Point at your sources: VAULT_ROOT=~/my-notes PDF_ROOT_DIR=~/my-pdfs
+
+# 4. Install + ingest + serve (a venv is recommended)
+python -m venv .venv && .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+python ingest_rag_pgvector_v3.py
+python rag_flask_mcp.py     # listens on 127.0.0.1:5556
+```
+
 ## What makes it different
 
 Most personal RAG setups are tuned by feel. This one is tuned by measurement:
@@ -65,31 +105,6 @@ Every search hit returns:
 
 The Flask formatter renders these as a header line per hit (`[i] filename | doc_type | section or page | score=...`) followed by the full path and chunk text, so agents get citable context in plain text with no extra lookup.
 
-## Quickstart
-
-```bash
-# 1. Postgres with pgvector, e.g.
-createdb ragdb
-psql -d ragdb -c "CREATE EXTENSION vector;"
-
-# 2. Schema
-psql -d ragdb -f schema.sql
-psql -d ragdb -f research_schema.sql   # optional: isolated research corpus
-psql -d ragdb -f migrations/002_native_fts.sql   # 001 was squashed into schema.sql
-
-# 3. Configure
-cp .env.example .env        # fill in DB_DSN + OPENROUTER_API_KEY
-# Point at your sources: VAULT_ROOT=~/my-notes PDF_ROOT_DIR=~/my-pdfs
-
-# 4. Install + ingest + serve (Python 3.10+; a venv is recommended)
-python -m venv .venv && .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-python ingest_rag_pgvector_v3.py
-python rag_flask_mcp.py     # listens on 127.0.0.1:5556
-```
-
-System dependencies for PDF ingest: `pdftotext` (poppler) and optionally `tesseract` for scanned PDFs.
-
 ## Configuration
 
 All tuning lives in `config.py`: embedding model/dims, chunk sizes, rerank model + pool + cutoff, exclude markers, and the `timebound_context` markers that route daily-notes/archives into `rag_search_time_bound` instead of default search. Source folders come from `VAULT_ROOT` / `PDF_ROOT_DIR` env vars (see `.env.example`).
@@ -112,6 +127,22 @@ cd eval && python run_eval.py --help
 ```
 
 See `eval/AUDIT.md` for the method and an example findings report.
+
+## Docs
+
+`docs/README.md` indexes the written material (eval audit, schemas, config, test
+suites) and holds the repo's social-preview slot.
+
+## More in this suite
+
+Four public MIT projects, each usable on its own:
+
+| Project | What it gives you |
+|---|---|
+| [storm-fusion-research-pipeline](https://github.com/bmtrnavsky/storm-fusion-research-pipeline) | Multi-model research panel: seats retrieve and cite, a verifier checks every quote, a human holds the gates. |
+| [spec-driven-data-analysis](https://github.com/bmtrnavsky/spec-driven-data-analysis) | Data analysis that shows its work: the question is locked before the data opens, evidence is append-only, a fresh reviewer checks it. |
+| [scire-sensus](https://github.com/bmtrnavsky/scire-sensus) | This repo: personal knowledge RAG on Postgres/pgvector, every hit carrying its file path and page. |
+| [deepseek-whale](https://github.com/bmtrnavsky/deepseek-whale) | DeepSeek peak/off-peak pricing in the Hermes desktop titlebar, so you never pay full price by accident. |
 
 ## License
 
