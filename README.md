@@ -12,6 +12,7 @@ Personal knowledge RAG: ingest a Markdown vault + PDF library into Postgres/pgve
 
 - **Ingests** a Markdown vault and a PDF library into Postgres with pgvector: heading-aware chunking, per-file transactions, content-hash skip, purge guards.
 - **Serves** five tools over HTTP on `127.0.0.1:5556`: hybrid search with reranking, pure vector search, a time-bound daily-notes slice, and two isolated research-corpus tools.
+- **Runs on your models**: embeddings, summaries, query expansion and rerank each take their own provider. Any OpenAI-compatible endpoint works (OpenAI, DeepSeek, Groq, OpenRouter, or a local Ollama / LM Studio server with no key), and rerank works with Cohere, Jina, Voyage, OpenRouter, a local reranker, or none. See [Choosing your models](#choosing-your-models).
 - **Measures** itself: a 30-query golden set with answer-phrase judgments scores hit@k and MRR for every candidate change before it ships.
 
 ## Install
@@ -62,11 +63,11 @@ Most personal RAG setups are tuned by feel. This one is tuned by measurement:
 Markdown vault --\
                 +--> ingest_rag_pgvector_v3.py --> Postgres + pgvector --> rag_flask_mcp.py (HTTP :5556) --> agent tools
 PDF library ----/                                                              ^
-                                                     Qwen3-Embedding-8B (OpenRouter) | Cohere rerank
+                                       your embedding model | your reranker (providers.py; defaults via OpenRouter)
 ```
 
 1. **Ingest** (`ingest_rag_pgvector_v3.py`) - heading-based Markdown chunking (400 words, 50 overlap), PDF chunking (500 words, 75 overlap) with per-document summaries, PDF extraction (pdftotext, PyMuPDF, Tesseract OCR fallback), chunk embeddings via the configured model (default `qwen/qwen3-embedding-8b` on OpenRouter). Per-file transactions, content-hash skip, purge-safety guards.
-2. **Serve** (`rag_flask_mcp.py`) - Flask API on `127.0.0.1:5556` with five tools: `rag_search` (hybrid RRF + Cohere rerank), `rag_semantic` (pure vector), `rag_search_time_bound` (daily-notes/archives slice, semantic or chronological), `research_rag_search` / `research_rag_semantic` (isolated per-project research corpus).
+2. **Serve** (`rag_flask_mcp.py`) - Flask API on `127.0.0.1:5556` with five tools: `rag_search` (hybrid RRF + rerank), `rag_semantic` (pure vector), `rag_search_time_bound` (daily-notes/archives slice, semantic or chronological), `research_rag_search` / `research_rag_semantic` (isolated per-project research corpus).
 3. **Evaluate** (`eval/`) - golden-query harness (`run_eval.py`, hit@k / MRR), ablation variant builder (`build_variant.py`), rerank eval, and the audit report (`AUDIT.md`) documenting measured retrieval fixes.
 
 ## Methodology
@@ -109,7 +110,7 @@ The Flask formatter renders these as a header line per hit (`[i] filename | doc_
 
 ## Configuration
 
-All tuning lives in `config.py`: embedding model/dims, chunk sizes, rerank model + pool + cutoff, exclude markers, and the `timebound_context` markers that route daily-notes/archives into `rag_search_time_bound` instead of default search. Source folders come from `VAULT_ROOT` / `PDF_ROOT_DIR` env vars (see `.env.example`).
+All tuning lives in `config.py`, read from env vars or `.env`: model providers (see [Choosing your models](#choosing-your-models)), embedding model/dims, chunk sizes, rerank model + pool + cutoff, exclude markers, and the `timebound_context` markers that route daily-notes/archives into `rag_search_time_bound` instead of default search. Source folders come from `VAULT_ROOT` / `PDF_ROOT_DIR` env vars (see `.env.example`).
 
 ## Choosing your models
 
@@ -173,11 +174,12 @@ suites) and holds the repo's social-preview slot.
 
 ## More in this suite
 
-Four public MIT projects, each usable on its own:
+Five public MIT projects, each usable on its own:
 
 | Project | What it gives you |
 |---|---|
 | [storm-fusion-research-pipeline](https://github.com/bmtrnavsky/storm-fusion-research-pipeline) | Multi-model research panel: seats retrieve and cite, a verifier checks every quote, a human holds the gates. |
+| [disciplined-vibe-coding](https://github.com/bmtrnavsky/disciplined-vibe-coding) | A coding agent for non-engineers: define done, test first, and a blind reviewer checks the build before anything is called finished. |
 | [spec-driven-data-analysis](https://github.com/bmtrnavsky/spec-driven-data-analysis) | Data analysis that shows its work: the question is locked before the data opens, evidence is append-only, a fresh reviewer checks it. |
 | [scire-sensus](https://github.com/bmtrnavsky/scire-sensus) | This repo: personal knowledge RAG on Postgres/pgvector, every hit carrying its file path and page. |
 | [deepseek-whale](https://github.com/bmtrnavsky/deepseek-whale) | DeepSeek peak/off-peak pricing in the Hermes desktop titlebar, so you never pay full price by accident. |
