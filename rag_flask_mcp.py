@@ -17,11 +17,12 @@ from flask import Flask, request, jsonify
 
 sys.path.insert(0, str(Path(__file__).parent))
 from config import (
-    DB_DSN, OPENROUTER_API_KEY, OPENROUTER_URL, EMBED_MODEL,
+    DB_DSN, EMBED_MODEL, EXPAND_MODEL, RERANK_PROVIDER,
     FLASK_PORT, DEFAULT_TOP_K, MAX_TOP_K, QUERY_INSTRUCT,
     RERANK_MODEL, RERANK_POOL, RERANK_MIN_SCORE, RERANK_MIN_KEEP,
     RERANK_FALLBACK_LOG,
 )
+import providers
 
 app = Flask(__name__)
 
@@ -36,66 +37,48 @@ def get_db_conn():
 
 
 def get_query_embedding(query: str) -> list:
-    """Embed query via OpenRouter Qwen3-Embedding-8B with the Qwen3 instruction prefix.
+    """Embed a search query via EMBED_BASE_URL with the query instruction.
 
-    Pinned to DeepInfra as of 2026-07-30 (re-confirmed). Original pin was
-    Nebius (2026-07-10, ~1-2s vs DeepInfra's ~23s then). RAG search
-    regressed to ~30s+ per call by 2026-07-30; re-testing found Nebius
-    unreliable and DeepInfra fast in isolated single calls. A rate-limit
-    hit during same-day testing was traced to the testing methodology
-    itself (6+ back-to-back calls in under 4 minutes with no delay --
-    a burst pattern real usage doesn't produce), not a genuine DeepInfra
-    problem. Re-pinned to DeepInfra after confirming this. If search
-    feels slow again, re-run a SINGLE clean provider.only timing test
-    (not a rapid loop) before concluding a provider has degraded --
-    back-to-back test bursts can trip rate limits that normal spaced-out
-    usage never would.
+    On OpenRouter, query calls are pinned to EMBED_PROVIDER_PIN_QUERY
+    (default DeepInfra, re-confirmed 2026-07-30 after the earlier Nebius pin
+    became unreliable). If search feels slow, run a SINGLE clean timing test
+    before blaming a provider: back-to-back test bursts trip rate limits that
+    normal use never does. Other endpoints get no pin.
     """
     # Qwen3-Embedding is instruction-aware on the query side only. The old
     # "search_query: " prefix was a nomic-embed leftover; measured on
     # eval/queries.jsonl it cost 0.11 MRR@8 (0.643 -> 0.753 with this).
-    prefixed = QUERY_INSTRUCT + query
-    headers = {
-        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-        "Content-Type": "application/json",
-    }
-    resp = requests.post(
-        OPENROUTER_URL,
-        headers=headers,
-        json={
-            "model": EMBED_MODEL,
-            "input": [prefixed],
-            "dimensions": 4000,
-            "provider": {"only": ["DeepInfra"]},
-        },
-        timeout=60,
-    )
-    resp.raise_for_status()
-    return resp.json()["data"][0]["embedding"]
+    # Set EMBED_QUERY_INSTRUCT for other models.
+    return providers.embed([QUERY_INSTRUCT + query], purpose="query", timeout=60)[0]
 
 
 
 def expand_query(query: str) -> list:
+    """Two rephrasings of the query via the chat endpoint (EXPAND_MODEL).
+
+    EXPAND_MODEL=none turns expansion off. Any failure falls back to the
+    original query alone, so search never breaks on this step.
+    """
+    if EXPAND_MODEL.lower() in ("", "none", "off"):
+        return [query]
     try:
-        headers = {"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json"}
         prompt = ("Generate 2 alternative search queries for the following query. Each should rephrase the same intent using different vocabulary or framing. Return ONLY a JSON array of 2 strings, no explanation, no markdown.\n\nQuery: " + query)
-        resp = requests.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json={"model": "deepseek/deepseek-v4-flash", "messages": [{"role": "user", "content": prompt}], "max_tokens": 150, "temperature": 0.7}, timeout=15)
-        resp.raise_for_status()
+        raw = providers.chat(prompt, model=EXPAND_MODEL, max_tokens=150,
+                             temperature=0.7, timeout=15)
         import json as _j
-        raw = resp.json()["choices"][0]["message"]["content"].strip()
         if raw.startswith("```"): raw = raw.split("\n",1)[1].rsplit("```",1)[0].strip()
         e = _j.loads(raw)
         if isinstance(e, list): return ([query]+[q for q in e if q and q!=query])[:3]
-    except: pass
+    except Exception as exc:
+        print(f"[expand] fallback to original query: {str(exc)[:120]}", flush=True)
     return [query]
 
 
 def rerank_results(query, rows, top_n=7):
-    """Rerank using Cohere Rerank via OpenRouter.
+    """Rerank via the configured provider (RERANK_PROVIDER / RERANK_URL / RERANK_MODEL).
 
-    Model: RERANK_MODEL (Rerank 4 Pro -- Rerank 5 was NOT on OpenRouter as of
-    2026-10-29; flip RERANK_MODEL to "cohere/rerank-5-pro" when it lands, no
-    other change needed). Scores below RERANK_MIN_SCORE are dropped, except
+    Default: Cohere Rerank 4 Pro through OpenRouter. RERANK_PROVIDER=none
+    skips the call and keeps fused (RRF) order. Scores below RERANK_MIN_SCORE are dropped, except
     the top RERANK_MIN_KEEP rows are always kept so a cutoff can never empty
     the result set.
     Falls back to RRF order if the API call fails -- LOUDLY (stderr + log
@@ -103,29 +86,15 @@ def rerank_results(query, rows, top_n=7):
     """
     import time as _t
     import traceback as _tb
+    if not providers.rerank_enabled():
+        return rows[:top_n]
     try:
         docs = [r.get("chunk_text", r.get("content", "")) for r in rows]
-        headers = {
-            "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-            "Content-Type": "application/json",
-        }
-        resp = requests.post(
-            "https://openrouter.ai/api/v1/rerank",
-            headers=headers,
-            json={
-                "model": RERANK_MODEL,
-                "query": query,
-                "documents": docs,
-                "top_n": top_n,
-            },
-            timeout=15,
-        )
-        resp.raise_for_status()
-        results = resp.json()["results"]
+        results = providers.rerank(query, docs, top_n)
         reranked = []
-        for r in results:
-            row = dict(rows[r["index"]])
-            row["rerank_score"] = float(r["relevance_score"])
+        for idx, score in results:
+            row = dict(rows[idx])
+            row["rerank_score"] = score
             reranked.append(row)
         if RERANK_MIN_SCORE > 0:
             kept = [r for r in reranked if r["rerank_score"] >= RERANK_MIN_SCORE]
@@ -140,7 +109,7 @@ def rerank_results(query, rows, top_n=7):
     except Exception as e:
         # LOUD fallback to RRF order -- pipeline never breaks, but a dead
         # reranker must be visible, not silent (pre-2026-10-29 bug).
-        msg = (f"[rerank] FALLBACK model={RERANK_MODEL} pool={len(rows)} "
+        msg = (f"[rerank] FALLBACK provider={RERANK_PROVIDER} model={RERANK_MODEL} pool={len(rows)} "
                f"query={query[:80]!r} err={e}")
         print(msg, flush=True)
         print(_tb.format_exc(limit=3), flush=True)

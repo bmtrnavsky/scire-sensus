@@ -21,9 +21,10 @@ import requests
 
 RAG_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RAG_DIR))
-from config import DB_DSN, OPENROUTER_API_KEY, OPENROUTER_URL, EMBED_MODEL, QUERY_INSTRUCT  # noqa: E402
+from config import DB_DSN, EMBED_MODEL, EMBED_DIM, QUERY_INSTRUCT  # noqa: E402
+import providers  # noqa: E402
 
-DIMS = 4000
+DIMS = EMBED_DIM
 EVAL_DIR = Path(__file__).resolve().parent
 
 # Query-side prefixes. "nomic" is what rag_flask_mcp.py sent before the fix;
@@ -42,7 +43,7 @@ def init_schema():
     with conn() as c, c.cursor() as cur:
         cur.execute("CREATE SCHEMA IF NOT EXISTS rag_eval")
         cur.execute("""CREATE TABLE IF NOT EXISTS rag_eval.embed_cache (
-                         key text PRIMARY KEY, embedding halfvec(4000) NOT NULL)""")
+                         key text PRIMARY KEY, embedding halfvec({}) NOT NULL)""".format(int(DIMS)))
         cur.execute("""CREATE TABLE IF NOT EXISTS rag_eval.pdf_cache (
                          file_path text, file_hash text, pages jsonb,
                          PRIMARY KEY (file_path, file_hash))""")
@@ -56,18 +57,10 @@ def cache_key(text: str) -> str:
 def _embed_api(texts, provider="Nebius", tries=6):
     for attempt in range(tries):
         try:
-            r = requests.post(
-                OPENROUTER_URL,
-                headers={"Authorization": "Bearer " + OPENROUTER_API_KEY,
-                         "Content-Type": "application/json"},
-                json={"model": EMBED_MODEL, "input": texts, "dimensions": DIMS,
-                      "provider": {"only": [provider]}},
-                timeout=180)
-            r.raise_for_status()
-            data = sorted(r.json()["data"], key=lambda x: x["index"])
-            if len(data) != len(texts):
-                raise RuntimeError("got {} embeddings for {} inputs".format(len(data), len(texts)))
-            return [d["embedding"] for d in data]
+            # provider pin (OpenRouter only) is chosen by providers.embed from
+            # config; the eval keeps its own retry loop around it.
+            return providers.embed(texts, purpose="query" if provider == "DeepInfra" else "document",
+                                   timeout=180)
         except Exception as e:  # noqa: BLE001
             if attempt == tries - 1:
                 raise

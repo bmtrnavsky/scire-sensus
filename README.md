@@ -21,7 +21,7 @@ Requirements:
 - Python 3.10 or newer
 - Postgres 15+ with the [pgvector](https://github.com/pgvector/pgvector) extension available
 - `pdftotext` (poppler) for PDF ingest; `tesseract` only if you have scanned PDFs
-- An OpenRouter API key for embeddings (and Cohere, if you enable reranking)
+- An embedding model, a chat model, and (optionally) a reranker from any provider. The defaults use one OpenRouter key for all three; any OpenAI-compatible endpoint works for embeddings and chat, including a local Ollama or LM Studio server. See [Choosing your models](#choosing-your-models).
 
 Two things are easy to get wrong: schema order matters (`schema.sql`, then `research_schema.sql` if you want the isolated corpus, then `migrations/002_native_fts.sql`), and `VAULT_ROOT` / `PDF_ROOT_DIR` must point at real folders before the first ingest, or the purge guards will refuse the run rather than delete anything.
 
@@ -36,7 +36,7 @@ psql -d ragdb -f research_schema.sql             # optional: isolated research c
 psql -d ragdb -f migrations/002_native_fts.sql   # 001 was squashed into schema.sql
 
 # 3. Configure
-cp .env.example .env        # fill in DB_DSN + OPENROUTER_API_KEY
+cp .env.example .env        # fill in DB_DSN + one API key (or per-step providers)
 # Point at your sources: VAULT_ROOT=~/my-notes PDF_ROOT_DIR=~/my-pdfs
 
 # 4. Install + ingest + serve (a venv is recommended)
@@ -51,10 +51,10 @@ python rag_flask_mcp.py     # listens on 127.0.0.1:5556
 Most personal RAG setups are tuned by feel. This one is tuned by measurement:
 
 1. **Eval-measured, not vibe-tuned.** A 30-query golden set with answer-phrase judgments scores every change on hit@k and MRR before it ships. Fixes that help (query instruction format, document prefix removal) shipped; fixes that looked plausible but measured flat or negative (OR full-text queries alone, title prepending, larger PDF chunks, layout-preserving extraction) did not. The full audit trail is in `eval/AUDIT.md`.
-2. **Hybrid retrieval with a rerank stage.** Dense vectors (Qwen3-Embedding-8B via OpenRouter, Matryoshka-truncated to 4000 dims for pgvector HNSW) plus native Postgres full-text search, fused with Reciprocal Rank Fusion (k=60), then reranked with Cohere Rerank 4 Pro over a 45-candidate pool with a garbage-trim cutoff. Either leg can be queried alone (`rag_semantic`) or fused (`rag_search`).
+2. **Hybrid retrieval with a rerank stage.** Dense vectors (by default Qwen3-Embedding-8B via OpenRouter, Matryoshka-truncated to 4000 dims for pgvector HNSW) plus native Postgres full-text search, fused with Reciprocal Rank Fusion (k=60), then reranked (by default with Cohere Rerank 4 Pro) over a 45-candidate pool with a garbage-trim cutoff. Either leg can be queried alone (`rag_semantic`) or fused (`rag_search`).
 3. **Provenance on every hit.** Each result returns the source file path, heading path (Markdown) or page number (PDF), document type, and both the fusion and component scores, so the calling agent can cite where an answer came from and judge how much to trust it.
 4. **Ingest is careful with your data.** Per-file transactions, content-hash skip (unchanged files are not re-embedded), purge-safety guards (a missing mount or a subset run can never trigger mass deletion), and PDF handling that degrades gracefully: pdftotext first, PyMuPDF second, Tesseract OCR last, with loud failures instead of silent gaps.
-5. **Contextual retrieval for PDFs.** One short LLM summary per PDF (Mistral Small via OpenRouter, cached in `pdf_doc_summaries`) is prepended to every chunk of that document before embedding, so short chunks still carry document-level context. Markdown notes are self-titled and skip this step.
+5. **Contextual retrieval for PDFs.** One short LLM summary per PDF (by default Mistral Small via OpenRouter, cached in `pdf_doc_summaries`) is prepended to every chunk of that document before embedding, so short chunks still carry document-level context. Markdown notes are self-titled and skip this step.
 
 ## How it works
 
@@ -65,7 +65,7 @@ PDF library ----/                                                              ^
                                                      Qwen3-Embedding-8B (OpenRouter) | Cohere rerank
 ```
 
-1. **Ingest** (`ingest_rag_pgvector_v3.py`) - heading-based Markdown chunking (400 words, 50 overlap), PDF chunking (500 words, 75 overlap) with per-document summaries, PDF extraction (pdftotext, PyMuPDF, Tesseract OCR fallback), chunk embeddings via `qwen/qwen3-embedding-8b` on OpenRouter. Per-file transactions, content-hash skip, purge-safety guards.
+1. **Ingest** (`ingest_rag_pgvector_v3.py`) - heading-based Markdown chunking (400 words, 50 overlap), PDF chunking (500 words, 75 overlap) with per-document summaries, PDF extraction (pdftotext, PyMuPDF, Tesseract OCR fallback), chunk embeddings via the configured model (default `qwen/qwen3-embedding-8b` on OpenRouter). Per-file transactions, content-hash skip, purge-safety guards.
 2. **Serve** (`rag_flask_mcp.py`) - Flask API on `127.0.0.1:5556` with five tools: `rag_search` (hybrid RRF + Cohere rerank), `rag_semantic` (pure vector), `rag_search_time_bound` (daily-notes/archives slice, semantic or chronological), `research_rag_search` / `research_rag_semantic` (isolated per-project research corpus).
 3. **Evaluate** (`eval/`) - golden-query harness (`run_eval.py`, hit@k / MRR), ablation variant builder (`build_variant.py`), rerank eval, and the audit report (`AUDIT.md`) documenting measured retrieval fixes.
 
@@ -111,11 +111,47 @@ The Flask formatter renders these as a header line per hit (`[i] filename | doc_
 
 All tuning lives in `config.py`: embedding model/dims, chunk sizes, rerank model + pool + cutoff, exclude markers, and the `timebound_context` markers that route daily-notes/archives into `rag_search_time_bound` instead of default search. Source folders come from `VAULT_ROOT` / `PDF_ROOT_DIR` env vars (see `.env.example`).
 
+## Choosing your models
+
+Every model call goes through `providers.py`, and each step has its own endpoint, model and key, all set in `.env`:
+
+| Step | Request format | Settings | Default |
+|---|---|---|---|
+| Embeddings | OpenAI `/embeddings` | `EMBED_BASE_URL`, `EMBED_API_KEY`, `EMBED_MODEL`, `EMBED_DIM` | Qwen3-Embedding-8B via OpenRouter, 4000 dims |
+| PDF summaries | OpenAI `/chat/completions` | `CHAT_BASE_URL`, `CHAT_API_KEY`, `SUMMARY_MODEL` | Mistral Small via OpenRouter |
+| Query expansion | OpenAI `/chat/completions` | `CHAT_BASE_URL`, `CHAT_API_KEY`, `EXPAND_MODEL` | DeepSeek V4 Flash via OpenRouter |
+| Rerank | Cohere-style `/rerank` | `RERANK_PROVIDER`, `RERANK_URL`, `RERANK_API_KEY`, `RERANK_MODEL` | Cohere Rerank 4 Pro via OpenRouter |
+
+Each key falls back to `OPENROUTER_API_KEY`, so one key still covers the default setup. `SUMMARY_MODEL=none`, `EXPAND_MODEL=none` and `RERANK_PROVIDER=none` turn those steps off. `RERANK_PROVIDER` also accepts `cohere`, `jina`, `voyage`, `custom` (any Cohere-style endpoint at `RERANK_URL`) and `tei` (Hugging Face text-embeddings-inference).
+
+Endpoints must be `https://`, except `http://` to `localhost` / `127.0.0.1` / `::1` for local servers, which also need no key. A fully local setup, for example:
+
+```bash
+EMBED_BASE_URL=http://localhost:11434/v1     # Ollama
+EMBED_MODEL=qwen3-embedding:8b                 # any embedding model your server hosts
+EMBED_DIM=4000                                 # vectors are truncated to this
+EMBED_SEND_DIMENSIONS=false
+CHAT_BASE_URL=http://localhost:11434/v1
+SUMMARY_MODEL=qwen3:8b
+EXPAND_MODEL=qwen3:8b
+RERANK_PROVIDER=tei
+RERANK_URL=http://localhost:8080/rerank
+```
+
+Three things to know when you change the embedding model:
+
+1. **Dimensions.** `EMBED_DIM` must match the `halfvec(N)` columns in `schema.sql` and `research_schema.sql` (pgvector HNSW indexes halfvec up to 4000). Edit `4000` in both files before creating the schema. Longer vectors are truncated to `EMBED_DIM`; shorter ones stop the run with a message. Set `EMBED_SEND_DIMENSIONS=false` for servers that reject the `dimensions` field.
+2. **Prefixes.** Many embedding models expect a query instruction or document prefix. Set `EMBED_QUERY_INSTRUCT` and `EMBED_DOC_PREFIX` to what your model card says (quote values with trailing spaces). The default instruction is Qwen3's. A stale prefix from an old model cost this project 0.11 MRR before it was caught.
+3. **Re-embed.** Vectors from different models are not comparable. After any change to the model, dimensions or document prefix, clear and re-ingest everything, then rerun the eval.
+
+`RERANK_MIN_SCORE` (default 0.05) is tuned for Cohere Rerank 4 Pro. Other rerankers score on other scales: recheck it on your eval set, or set it to 0.
+
 ## Tests
 
 ```bash
 python -m unittest test_ingest_purge_guard -v   # no DB or network needed (13 tests: purge guards + end-to-end ingest with mocked DB)
 python -m unittest test_ocr_and_format -v       # needs Tesseract + poppler (10 tests: OCR fallback, result formatting, tesseract resolution)
+python -m unittest test_providers -v            # no DB or network needed: endpoints, keys, request shapes, rerank formats
 ```
 
 Unit suite status (2026-10-30, Windows bare metal): `test_ingest_purge_guard` 13/13 pass, `test_ocr_and_format` 10/10 pass with dependencies installed.

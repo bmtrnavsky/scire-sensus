@@ -33,11 +33,12 @@ sys.path.insert(0, str(Path(__file__).parent))
 from config import (
     DB_DSN, SOURCE_ROOTS, EXCLUDE_MARKERS, EXCLUDE_PDF_MARKERS,
     TIMEBOUND_MARKERS,
-    OPENROUTER_API_KEY, OPENROUTER_URL, EMBED_MODEL, EMBED_BATCH_SIZE,
+    EMBED_MODEL, EMBED_BATCH_SIZE, EMBED_DOC_PREFIX,
     MD_CHUNK_MAX, MD_CHUNK_OVERLAP,
     PDF_CHUNK_MAX, PDF_CHUNK_OVERLAP,
     SUMMARY_MODEL, SUMMARY_MAX_CHARS, SUMMARY_MAX_TOKENS,
 )
+import providers
 
 IMAGE_THRESHOLD = 100
 SKIP_FILES: set = {
@@ -483,7 +484,10 @@ def get_pdf_summary(doc_path: Path, pages: list, file_hash: str) -> str:
     Prepended to every chunk of the PDF so small (~500w) chunks still carry
     doc-level context at embed and BM25 time. Fail-open: any error returns
     "" and the chunks are stored unprefixed, exactly as before.
+    SUMMARY_MODEL=none turns summaries off.
     """
+    if SUMMARY_MODEL.lower() in ("", "none", "off"):
+        return ""
     try:
         conn = psycopg2.connect(DB_DSN)
         conn.autocommit = True
@@ -502,21 +506,14 @@ def get_pdf_summary(doc_path: Path, pages: list, file_hash: str) -> str:
         if not head.strip():
             conn.close()
             return ""
-        r = requests.post(
-            "https://openrouter.ai/api/v1/chat/completions",
-            headers={"Authorization": "Bearer {}".format(OPENROUTER_API_KEY),
-                     "Content-Type": "application/json"},
-            json={"model": SUMMARY_MODEL,
-                  "messages": [{"role": "user",
-                                "content": ("You are describing a document for a retrieval index. "
-                                            "In 1-2 sentences (max 40 words), state what this "
-                                            "document is about. Reply with only the summary, no preamble.\n\n"
-                                            "Document (head):\n" + head)}],
-                  "max_tokens": SUMMARY_MAX_TOKENS, "temperature": 0.2},
-            timeout=120,
+        summary = providers.chat(
+            ("You are describing a document for a retrieval index. "
+             "In 1-2 sentences (max 40 words), state what this "
+             "document is about. Reply with only the summary, no preamble.\n\n"
+             "Document (head):\n" + head),
+            model=SUMMARY_MODEL, max_tokens=SUMMARY_MAX_TOKENS,
+            temperature=0.2, timeout=120,
         )
-        r.raise_for_status()
-        summary = r.json()["choices"][0]["message"]["content"].strip()
         with conn.cursor() as cur:
             cur.execute("INSERT INTO pdf_doc_summaries (file_path, file_hash, summary, model) "
                         "VALUES (%s, %s, %s, %s) ON CONFLICT (file_path) DO UPDATE SET "
@@ -553,51 +550,36 @@ def chunk_pdf(path: Path, pages: list, chunk_size: int = PDF_CHUNK_MAX,
 
 
 # ------------------------------------------------------------------
-#  EMBED  (OpenRouter Qwen3-Embedding-8B)
+#  EMBED  (any OpenAI-compatible /embeddings endpoint; see providers.py)
 # ------------------------------------------------------------------
 def embed_input(text: str) -> str:
     """Exact string sent to the embedding API for a document chunk.
 
     Qwen3-Embedding takes an instruction on the query side only; documents
-    are embedded raw. The old "search_document: " prefix was a nomic-embed
-    leftover. Changing this changes every stored vector: after editing it,
+    are embedded raw (EMBED_DOC_PREFIX defaults to ""). The old
+    "search_document: " prefix was a nomic-embed leftover; set
+    EMBED_DOC_PREFIX if your model wants one. Changing it changes every
+    stored vector: after editing it,
     re-embed everything (--clear-folder <vault-folder>, then
     --clear-folder pgvector-rag-sources, then a normal run) so the index
     is never a mix of both styles.
     """
-    return text
+    return EMBED_DOC_PREFIX + text
 
 def get_embeddings_batch(texts: list) -> list:
-    """Embed list of texts via OpenRouter. Returns list of vectors.
+    """Embed a list of texts via EMBED_BASE_URL. Returns list of vectors.
 
-    Pinned to Nebius provider: OpenRouter's default 'Balanced' routing
-    intermittently lands on DeepInfra for this model (~23s/call vs Nebius's
-    ~1s), multiplying badly across ingest batches. Confirmed 2026-07-10.
+    On OpenRouter the ingest calls are pinned to EMBED_PROVIDER_PIN_INGEST
+    (default Nebius): OpenRouter's default 'Balanced' routing intermittently
+    landed on a slow provider for Qwen3 (~23s/call vs ~1s), multiplying
+    badly across ingest batches. Confirmed 2026-07-10. Other endpoints get
+    no pin.
     """
     all_embeddings = []
-    headers = {
-        "Authorization": "Bearer {}".format(OPENROUTER_API_KEY),
-        "Content-Type": "application/json",
-    }
     for i in range(0, len(texts), EMBED_BATCH_SIZE):
         batch = texts[i:i + EMBED_BATCH_SIZE]
-        prefixed = [embed_input(t) for t in batch]
-        resp = requests.post(
-            OPENROUTER_URL,
-            headers=headers,
-            json={
-                "model": EMBED_MODEL,
-                "input": prefixed,
-                "dimensions": 4000,
-                "provider": {"only": ["Nebius"]},
-            },
-            timeout=120,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        # OpenRouter returns {"data": [{"embedding": [...], "index": N}, ...]}
-        batch_embeddings = sorted(data["data"], key=lambda x: x["index"])
-        all_embeddings.extend(e["embedding"] for e in batch_embeddings)
+        all_embeddings.extend(
+            providers.embed([embed_input(t) for t in batch], purpose="document"))
     return all_embeddings
 
 # ------------------------------------------------------------------

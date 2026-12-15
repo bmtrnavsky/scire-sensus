@@ -25,24 +25,15 @@ from validate_queries import load_queries, norm
 
 RAG_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RAG_DIR))
-from config import OPENROUTER_API_KEY, QUERY_INSTRUCT, RERANK_MODEL  # noqa: E402
-
-RERANK_URL = "https://openrouter.ai/api/v1/rerank"
+from config import QUERY_INSTRUCT, RERANK_MODEL  # noqa: E402
+import providers  # noqa: E402
 OLD_POOL, NEW_POOL, TOP_N = 20, 45, 8
 MIN_SCORE, MIN_KEEP = 0.05, 3
 
 
 def rerank(query, docs, top_n):
-    r = requests.post(
-        RERANK_URL,
-        headers={"Authorization": "Bearer " + OPENROUTER_API_KEY,
-                 "Content-Type": "application/json"},
-        json={"model": RERANK_MODEL, "query": query,
-              "documents": docs, "top_n": top_n},
-        timeout=60,
-    )
-    r.raise_for_status()
-    return [(h["index"], float(h["relevance_score"])) for h in r.json()["results"]]
+    """Same provider path as the live server (RERANK_PROVIDER / RERANK_URL)."""
+    return providers.rerank(query, docs, top_n, timeout=60)
 
 
 def score_arm(args):
