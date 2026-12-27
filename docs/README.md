@@ -1,7 +1,7 @@
 # docs
 
-Index of the written material in this repo, plus the slot for the repository's
-social preview image.
+Index of the written material in this repo, plus the repository's social preview
+image.
 
 ## Where the real documents live
 
@@ -16,10 +16,9 @@ social preview image.
 
 ## Social preview
 
-`docs/social-preview.png` is the intended location for the GitHub social preview
-image (1200x630). It is not checked in yet. Until it is, set the preview by hand
-under **Settings → Social preview → Upload an image**; when the file lands here,
-link it from the top of the README the way the sibling projects do.
+`docs/social-preview.png` is the social preview image, and it is shown at the top of
+the main README. GitHub does not read it from the repo: to change the card people
+see when they share a link, upload the file under **Settings → Social preview**.
 
 ## Adding a document
 

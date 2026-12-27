@@ -180,7 +180,7 @@ See `eval/AUDIT.md` for the method and an example findings report.
 ## Docs
 
 `docs/README.md` indexes the written material (eval audit, schemas, config, test
-suites) and holds the repo's social-preview slot.
+suites) and holds the repo's social preview image.
 
 ## More in this suite
 
