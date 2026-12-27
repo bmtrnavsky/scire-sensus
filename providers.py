@@ -18,6 +18,7 @@ set, so keyless local servers work.
 from __future__ import annotations
 
 import ipaddress
+import time
 from urllib.parse import urlparse
 
 import requests
@@ -68,12 +69,40 @@ def _headers(key: str) -> dict:
     return h
 
 
-def _post(url: str, key: str, payload: dict, timeout: float, key_name: str = "") -> object:
+# Seconds to wait before each new try of a search's embedding call.
+QUERY_RETRY_WAITS = (2, 4, 8)
+MAX_RETRY_WAIT = 15  # cap on a wait the provider asks for (Retry-After)
+
+
+def _send(url: str, key: str, payload: dict, timeout: float, waits: tuple) -> requests.Response:
+    """POST, trying again after each wait when the provider is busy (429),
+    broken (5xx) or unreachable. Other errors, such as a bad key, and slow
+    calls that time out are not retried."""
+    for wait in (*waits, None):
+        try:
+            resp = requests.post(url, headers=_headers(key), json=payload,
+                                 timeout=timeout, allow_redirects=False)
+        except requests.ConnectionError as exc:
+            if wait is None or isinstance(exc, requests.Timeout):
+                raise
+            why = "no connection"
+        else:
+            if wait is None or not (resp.status_code == 429 or resp.status_code >= 500):
+                return resp
+            why = f"HTTP {resp.status_code}"
+            asked = str(resp.headers.get("Retry-After", ""))
+            if asked.isdigit():
+                wait = min(max(wait, int(asked)), MAX_RETRY_WAIT)
+        print(f"[provider] {why} from {url}, trying again in {wait}s", flush=True)
+        time.sleep(wait)
+
+
+def _post(url: str, key: str, payload: dict, timeout: float, key_name: str = "",
+          waits: tuple = ()) -> object:
     if not key and not _is_loopback(urlparse(url).hostname or ""):
         raise ProviderError(f"No API key for {url}. Set {key_name or 'the key for this step'} "
                             "(or OPENROUTER_API_KEY as the shared fallback).")
-    resp = requests.post(url, headers=_headers(key), json=payload,
-                         timeout=timeout, allow_redirects=False)
+    resp = _send(url, key, payload, timeout, waits)
     if resp.is_redirect:
         raise ProviderError(f"{url} redirected to {resp.headers.get('location')!r}; "
                             "refusing to follow with your key. Point the setting at the final URL.")
@@ -101,11 +130,13 @@ def _fit_dim(vec: list) -> list:
     return vec
 
 
-def embed(texts: list, purpose: str = "document", timeout: float = 120) -> list:
+def embed(texts: list, purpose: str = "document", timeout: float = 120,
+          waits: tuple = ()) -> list:
     """Embed a list of strings. purpose is 'document' (ingest) or 'query' (search).
 
     Prefixes are applied by the caller (QUERY_INSTRUCT / embed_input), so this
-    function sends exactly what it is given.
+    function sends exactly what it is given. waits turns on retries: one new
+    try after each wait, in seconds.
     """
     if not texts:
         return []
@@ -117,7 +148,7 @@ def embed(texts: list, purpose: str = "document", timeout: float = 120) -> list:
     if pin and _is_openrouter(url):
         # OpenRouter-only routing field; other endpoints would reject it.
         payload["provider"] = {"only": [pin]}
-    data = _post(url, cfg.EMBED_API_KEY, payload, timeout, "EMBED_API_KEY")
+    data = _post(url, cfg.EMBED_API_KEY, payload, timeout, "EMBED_API_KEY", waits)
     try:
         rows = sorted(data["data"], key=lambda x: x.get("index", 0))
         vecs = [r["embedding"] for r in rows]

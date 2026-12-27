@@ -7,12 +7,12 @@ social preview image.
 
 | Document | What it covers |
 |---|---|
-| [`../README.md`](../README.md) | What the project is, install, configuration, results table |
+| [`../README.md`](../README.md) | What the project is, install, configuration, what happens when a provider is down, results table |
 | [`../eval/AUDIT.md`](../eval/AUDIT.md) | Measured retrieval-fix log: what shipped, what was rejected, and the numbers behind each call |
 | [`../schema.sql`](../schema.sql) | Live index schema, including the stored `tsvector` used by native full-text search |
 | [`../research_schema.sql`](../research_schema.sql) | Isolated research-corpus tables (separate from default search) |
 | [`../config.py`](../config.py) | Every tunable: embedding model and dims, chunk sizes, rerank pool and cutoff, `timebound_context` markers |
-| [`../test_ingest_purge_guard.py`](../test_ingest_purge_guard.py), [`../test_ocr_and_format.py`](../test_ocr_and_format.py) | The two unit suites and what each one needs (no DB, or Tesseract + poppler) |
+| [`../test_ingest_purge_guard.py`](../test_ingest_purge_guard.py), [`../test_ocr_and_format.py`](../test_ocr_and_format.py), [`../test_providers.py`](../test_providers.py) | The three unit suites. The first and last need no database or network; the middle one needs Tesseract + poppler |
 
 ## Social preview
 

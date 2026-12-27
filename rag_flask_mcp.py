@@ -36,7 +36,7 @@ def get_db_conn():
     return conn
 
 
-def get_query_embedding(query: str) -> list:
+def get_query_embedding(query: str, waits: tuple = providers.QUERY_RETRY_WAITS) -> list:
     """Embed a search query via EMBED_BASE_URL with the query instruction.
 
     On OpenRouter, query calls are pinned to EMBED_PROVIDER_PIN_QUERY
@@ -44,12 +44,15 @@ def get_query_embedding(query: str) -> list:
     became unreliable). If search feels slow, run a SINGLE clean timing test
     before blaming a provider: back-to-back test bursts trip rate limits that
     normal use never does. Other endpoints get no pin.
+
+    A busy, broken or unreachable provider is retried after each of waits.
     """
     # Qwen3-Embedding is instruction-aware on the query side only. The old
     # "search_query: " prefix was a nomic-embed leftover; measured on
     # eval/queries.jsonl it cost 0.11 MRR@8 (0.643 -> 0.753 with this).
     # Set EMBED_QUERY_INSTRUCT for other models.
-    return providers.embed([QUERY_INSTRUCT + query], purpose="query", timeout=60)[0]
+    return providers.embed([QUERY_INSTRUCT + query], purpose="query", timeout=60,
+                           waits=waits)[0]
 
 
 
@@ -180,7 +183,11 @@ def handle_tool_call(tool_name: str, tool_input: dict) -> dict:
     try:
         query_vec = get_query_embedding(query)
     except Exception as e:
-        return {"type": "text", "text": f"Embedding error: {e}"}
+        print(f"[embed] FAILED query={query[:80]!r} err={e}", flush=True)
+        return {"type": "text", "text": (
+            "SEARCH IS DOWN. This is not an empty result: the documents may exist but "
+            "could not be searched. Read the files directly or try again in a few minutes, "
+            f"and say the search failed. Embedding error: {e}")}
 
     conn = None
     try:
@@ -193,7 +200,8 @@ def handle_tool_call(tool_name: str, tool_input: dict) -> dict:
                 rrf_k = 60
                 for q_text in queries:
                     try:
-                        q_vec = get_query_embedding(q_text) if q_text != query else query_vec
+                        # A rephrasing is optional, so it gets one try only.
+                        q_vec = get_query_embedding(q_text, waits=()) if q_text != query else query_vec
                     except: q_vec = query_vec
                     cur.execute(
                         "SELECT * FROM hybrid_search(%s, %s::halfvec, %s, NULL, %s)",
@@ -325,7 +333,8 @@ def handle_tool_call(tool_name: str, tool_input: dict) -> dict:
                 rrf_k = 60
                 for q_text in queries:
                     try:
-                        q_vec = get_query_embedding(q_text) if q_text != query else query_vec
+                        # A rephrasing is optional, so it gets one try only.
+                        q_vec = get_query_embedding(q_text, waits=()) if q_text != query else query_vec
                     except: q_vec = query_vec
                     cur.execute(
                         f"""SELECT

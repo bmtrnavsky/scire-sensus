@@ -147,12 +147,22 @@ Three things to know when you change the embedding model:
 
 `RERANK_MIN_SCORE` (default 0.05) is tuned for Cohere Rerank 4 Pro. Other rerankers score on other scales: recheck it on your eval set, or set it to 0.
 
+## When a provider is down
+
+Every search has to embed your query first, so a busy embedding provider would normally fail the whole search. Here is what happens instead:
+
+- **The search tries again.** On a 429, a 5xx error or no connection, it waits 2, 4, then 8 seconds, with a new try after each. If the provider asks for a longer wait (`Retry-After`), that is honored up to 15 seconds. A bad key or a call that times out is not retried.
+- **It says so if it still fails.** The tool returns `SEARCH IS DOWN. This is not an empty result`, so an agent does not mistake an outage for missing notes.
+- **The other steps already fall back.** If query expansion fails, search uses your original query. If rerank fails, results keep their fused order and the failure is logged.
+
+Retries cover search only. Ingest does not use them.
+
 ## Tests
 
 ```bash
 python -m unittest test_ingest_purge_guard -v   # no DB or network needed (13 tests: purge guards + end-to-end ingest with mocked DB)
 python -m unittest test_ocr_and_format -v       # needs Tesseract + poppler (10 tests: OCR fallback, result formatting, tesseract resolution)
-python -m unittest test_providers -v            # no DB or network needed: endpoints, keys, request shapes, rerank formats
+python -m unittest test_providers -v            # no DB or network needed: endpoints, keys, request shapes, rerank formats, search retries
 ```
 
 Unit suite status (2026-10-30, Windows bare metal): `test_ingest_purge_guard` 13/13 pass, `test_ocr_and_format` 10/10 pass with dependencies installed.

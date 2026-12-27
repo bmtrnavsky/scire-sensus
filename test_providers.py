@@ -8,6 +8,8 @@ import os
 import unittest
 from unittest import mock
 
+import requests
+
 PROVIDER_VARS = [
     "OPENROUTER_API_KEY", "EMBED_BASE_URL", "EMBED_API_KEY", "EMBED_MODEL", "EMBED_DIM",
     "EMBED_SEND_DIMENSIONS", "EMBED_PROVIDER_PIN_INGEST", "EMBED_PROVIDER_PIN_QUERY",
@@ -201,6 +203,60 @@ class CallersUseProviders(unittest.TestCase):
         with mock.patch("providers.requests.post", return_value=fake_response(embed_body(1, 4000))) as post:
             ing.get_embeddings_batch(["text"])
         self.assertEqual(post.call_args.kwargs["json"]["input"], ["search_document: text"])
+
+
+class SearchRetries(unittest.TestCase):
+    """A search retries a struggling provider, then says search is down."""
+
+    def setUp(self):
+        self.cfg, self.p = load(OPENROUTER_API_KEY="k")
+        import rag_flask_mcp
+        self.server = importlib.reload(rag_flask_mcp)
+        self.ok = fake_response(embed_body(1, 4000))
+        patcher = mock.patch("providers.time.sleep")
+        self.sleep = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def bad(self, status, **headers):
+        r = fake_response({}, status)
+        r.headers = headers
+        r.raise_for_status.side_effect = requests.HTTPError(f"{status} error")
+        return r
+
+    def waits(self):
+        return [c.args[0] for c in self.sleep.call_args_list]
+
+    def test_busy_broken_and_unreachable_then_ok(self):
+        replies = [self.bad(429), self.bad(503), requests.ConnectionError("down"), self.ok]
+        with mock.patch("providers.requests.post", side_effect=replies):
+            self.assertEqual(len(self.server.get_query_embedding("q")), 4000)
+        self.assertEqual(self.waits(), [2, 4, 8])
+
+    def test_provider_wait_is_honored_up_to_the_cap(self):
+        replies = [self.bad(429, **{"Retry-After": "6"}), self.bad(429, **{"Retry-After": "60"}), self.ok]
+        with mock.patch("providers.requests.post", side_effect=replies):
+            self.server.get_query_embedding("q")
+        self.assertEqual(self.waits(), [6, 15])
+
+    def test_bad_key_and_timeouts_are_not_retried(self):
+        for reply in (self.bad(401), requests.ReadTimeout("slow"), requests.ConnectTimeout("slow")):
+            with mock.patch("providers.requests.post", side_effect=[reply]) as post:
+                with self.assertRaises(requests.RequestException):
+                    self.server.get_query_embedding("q")
+            post.assert_called_once()
+        self.sleep.assert_not_called()
+
+    def test_ingest_calls_are_not_retried(self):
+        with mock.patch("providers.requests.post", side_effect=[self.bad(429)]) as post:
+            with self.assertRaises(requests.HTTPError):
+                self.p.embed(["a"])
+        post.assert_called_once()
+
+    def test_outage_says_search_is_down(self):
+        with mock.patch("providers.requests.post", side_effect=[self.bad(429)] * 4) as post:
+            text = self.server.handle_tool_call("rag_search", {"query": "q"})["text"]
+        self.assertEqual(post.call_count, 4)
+        self.assertTrue(text.startswith("SEARCH IS DOWN. This is not an empty result"))
 
 
 if __name__ == "__main__":
