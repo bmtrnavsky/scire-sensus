@@ -3,5 +3,6 @@ psycopg2-binary>=2.9
 requests>=2.31
 pyyaml>=6.0
 pymupdf>=1.23
-# test extras
+# scanned PDFs (also needs the tesseract program)
+pytesseract>=0.3.10
 pillow>=10.0
