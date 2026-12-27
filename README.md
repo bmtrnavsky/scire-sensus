@@ -19,20 +19,19 @@ The name is Latin for "to know through the senses." Say it SKEE-reh SEN-soos.
 
 ## What you get back
 
-This is a search on a small test library, asking *how do I check the sorter before startup*:
+This is a search on a small test library, asking *how early do I need to tell my landlord I am leaving*:
 
 ```
-[1] startup.md | markdown | § Morning check | score=0.0164
-Path: /tmp/notes/startup.md
+[1] apartment.md | markdown | § Moving out | score=0.0164
+Path: /tmp/notes/apartment.md
 
-## Morning check
+## Moving out
 
-Walk the tilt tray sorter before power on. Look for loose trays and test every emergency stop pull cord.
+Give the landlord 60 days notice in writing before the lease ends. Take photos of every room on the last day.
 ```
 
-The question says "check" and "before startup," and the note says "before power on." The agent gets the
-passage, the heading and the path in plain text, which is everything it needs to answer you and show you where
-it looked.
+The question never says "notice" or "lease," and the note never says "leaving." The agent gets the passage, the
+heading and the path in plain text, which is everything it needs to answer you and show you where it looked.
 
 ## Why install it
 
@@ -119,7 +118,7 @@ mcp_servers:
 
 Then ask it something only your notes would know:
 
-> Search my notes for what I wrote about peak season staffing, and tell me which file it came from.
+> Search my notes for what I wrote about building habits, and tell me which file it came from.
 
 Your agent gets five tools:
 
