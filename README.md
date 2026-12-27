@@ -1,4 +1,4 @@
-# Scire Sensus: Search Everything You Have Read and Written
+# Scire Sensus: Ask Your Own Documents
 
 ![Scire Sensus](docs/social-preview.png)
 
@@ -6,49 +6,59 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](requirements.txt)
 [![MCP server](https://img.shields.io/badge/MCP-server-teal.svg)](#connect-your-agent)
 
-**Your AI agent has read half the internet and none of your notes. Scire Sensus fixes that.**
+**Your AI agent has read half the internet and none of your documents. Scire Sensus fixes that.**
 
-Point it at your Markdown notes and your PDFs, and your agent can search all of it by meaning and by exact
-words. Every passage comes back with the file it came from and the section or page, so when the agent tells
-you something, you can open the file and check.
+Ask what it costs to break your lease, and your agent reads the lease. It finds the clause, answers from what
+the clause says, and tells you which file it came from so you can open it and check. The same goes for the
+contract you signed two years ago, the manual in a drawer somewhere, the research papers you saved, and every
+note you have ever taken.
 
-It started as my own search tool. I had more than a thousand notes and research PDFs, and I wanted my agents
-to know what I had actually read and written. My own agents still use it.
+This is called RAG, short for retrieval-augmented generation. Your documents go into a database on your own
+computer. When you ask a question, Scire Sensus finds the passages that answer it and hands the actual text to
+your agent, so it can answer from your paperwork instead of from memory.
+
+It started as my own tool. I had more than a thousand notes and research PDFs, and I wanted my agents to know
+what I had actually read and written. My own agents still use it.
 
 The name is Latin for "to know through the senses." Say it SKEE-reh SEN-soos.
 
-## What you get back
+## See it read a lease
 
-This is a search on a small test library, asking *how early do I need to tell my landlord I am leaving*:
+I made a sample lease, loaded the PDF and asked *what does it cost me to break my lease early?* This is the
+top result:
 
 ```
-[1] apartment.md | markdown | § Moving out | score=0.0164
-Path: /tmp/notes/apartment.md
+[1] apartment-lease.pdf | pdf | § ENDING THE LEASE EARLY | score=0.0164
+Path: /tmp/pdfs/apartment-lease.pdf
 
-## Moving out
+ENDING THE LEASE EARLY
 
-Give the landlord 60 days notice in writing before the lease ends. Take photos of every room on the last day.
+The Tenant may end this lease before the twelve months are over by giving the Landlord 60
+days written notice and paying a fee equal to one month of rent. The fee does not apply if
+the Tenant is called to active military duty.
 ```
 
-The question never says "notice" or "lease," and the note never says "leaving." The agent gets the passage, the
-heading and the path in plain text, which is everything it needs to answer you and show you where it looked.
+The question says "break my lease" and the lease says "end this lease before the twelve months are over." It
+found the right clause anyway. Now your agent can tell you it takes 60 days written notice and one month of
+rent, and that there is no fee if you are called to active duty. You would want to know about that last part,
+and you never asked.
 
 ## Why install it
 
-- **You can check the answer.** Notes come back with the file and heading. PDFs come back with the file and
-  the page where that section starts.
-- **It finds the exact word and the right idea.** Search by meaning alone will miss an error code, and keyword
-  search misses a good note that used different words. This runs both and combines them, and then a reranker
-  picks the best of what is left.
+- **You can check the answer.** Every passage comes with its file and the section heading. If a PDF has no
+  headings, you get the page where that passage's section starts.
+- **It finds the exact word and the right idea.** Search by meaning alone will miss an account number or an
+  error code, and keyword search misses a clause that used different words. This runs both and combines them,
+  and then a reranker picks the best of what is left.
 - **It was tested, and the results are in the repo.** On a 30-question test set, the right passage came up
   first 47% of the time when I started and 67% after the fixes. It is in the top eight 97% of the time. The
   [audit](eval/AUDIT.md) shows what I tried, including the ideas that did not work.
 - **You pick the models.** Use OpenAI, OpenRouter, DeepSeek, Cohere or most other providers. You can also run
   every model on your own computer with no API key at all.
-- **It is careful with your library.** It only reads your files and never changes them. It skips anything that
-  has not changed, and if a folder goes missing it will not wipe that folder out of your index.
+- **It is careful with your files.** It only reads them and never changes them. It skips anything that has not
+  changed, and if a folder goes missing it will not wipe that folder out of your index.
 - **It tells you when something is wrong.** If your model provider is down, search tries again, and then it
-  says search is down so your agent does not decide the note was never there.
+  says search is down so your agent does not decide the document was never there.
 
 ## Install
 
@@ -57,6 +67,7 @@ You need:
 - Python 3.10 or newer
 - Postgres 15 or newer with [pgvector](https://github.com/pgvector/pgvector) **0.7 or newer**. Ubuntu 24.04
   still ships 0.6, which will not work, so check yours before you start.
+- Your documents as PDF or Markdown files. Save anything in Word as a PDF first.
 - `pdftotext` (part of poppler) for PDFs, plus `tesseract` if any of them are scans
 - One [OpenRouter](https://openrouter.ai/) key, or [your own choice of models](#choosing-your-models)
 
@@ -85,10 +96,10 @@ psql -d ragdb -f migrations/002_native_fts.sql
 cp .env.example .env
 ```
 
-Open `.env` and fill in `DB_DSN` and `OPENROUTER_API_KEY`. Then uncomment your two folders, `VAULT_ROOT` for
-notes and `PDF_ROOT_DIR` for PDFs, and point them at the real thing.
+Open `.env` and fill in `DB_DSN` and `OPENROUTER_API_KEY`. Then uncomment your two folders, `PDF_ROOT_DIR` for
+PDFs and `VAULT_ROOT` for Markdown notes, and point them at the real thing.
 
-**4. Load your library and start it up**
+**4. Load your documents and start it up**
 
 ```bash
 python ingest_rag_pgvector_v3.py
@@ -96,7 +107,7 @@ python rag_flask_mcp.py
 ```
 
 Open http://localhost:5556/health and you should see how many files it loaded. Run the loader
-(`ingest_rag_pgvector_v3.py`) again whenever you add notes. It only processes what is new or changed.
+(`ingest_rag_pgvector_v3.py`) again whenever you add something. It only processes what is new or changed.
 
 ## Connect your agent
 
@@ -116,9 +127,9 @@ mcp_servers:
     url: http://127.0.0.1:5556/mcp
 ```
 
-Then ask it something only your notes would know:
+Then ask it something only your documents would know:
 
-> Search my notes for what I wrote about building habits, and tell me which file it came from.
+> Read my lease and tell me when I get my deposit back. Show me the clause.
 
 Your agent gets five tools:
 
@@ -132,13 +143,13 @@ Your agent gets five tools:
 
 ## Is it right for you?
 
-It is a good fit if you keep notes in Markdown (Obsidian works well), you have a pile of PDFs, and you already
-use an AI agent that should know what is in them.
+It is a good fit if you have a pile of PDFs or a folder of Markdown notes (Obsidian works well) and you
+already use an AI agent that should know what is in them.
 
 It is built for one person and one library. It has no logins, so it only listens on your own computer, and it
 should stay that way. You will need to be comfortable running Postgres. With cloud models, the text of your
-notes goes to the provider you choose and you pay for what you use, so go with [local
-models](#choosing-your-models) if your notes need to stay home.
+documents goes to the provider you choose and you pay for what you use, so go with [local
+models](#choosing-your-models) if your documents need to stay home.
 
 ## How it works
 
@@ -265,7 +276,7 @@ search. This is what happens instead:
   waits 2, 4, then 8 seconds, with a new try after each. If the provider asks for a longer wait, it goes up to
   15 seconds. A bad key or a call that times out is not retried.
 - **It says so.** If it still fails, the tool returns `SEARCH IS DOWN. This is not an empty result`, so your
-  agent does not mistake an outage for a missing note.
+  agent does not mistake an outage for a missing document.
 - **The other steps have a backup.** If query expansion fails, it searches with your original question. If the
   reranker fails, you still get results in their combined order and the failure is logged.
 
@@ -299,8 +310,8 @@ More documentation is indexed in [`docs/README.md`](docs/README.md).
 
 ## Try it
 
-Clone it, load one folder, and ask it something you know is in there. If you get stuck or find a bug, [open an
-issue](https://github.com/bmtrnavsky/scire-sensus/issues). If it earns a spot in your setup, a star helps
+Clone it, load one contract, and ask it about the part you never read. If you get stuck or find a bug, [open
+an issue](https://github.com/bmtrnavsky/scire-sensus/issues). If it earns a spot in your setup, a star helps
 other people find it.
 
 ## More in this suite
