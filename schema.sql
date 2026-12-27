@@ -4,6 +4,10 @@
 --   psql -d ragdb -f schema.sql
 -- Then optionally: research_schema.sql, migrations/002_native_fts.sql
 -- (002 adds the stored-tsvector column and the hybrid_search() function).
+--
+-- Needs pgvector 0.7 or newer for the halfvec type.
+-- Tables made before 2026-12-26 lacked is_excluded and could not ingest:
+-- drop that database, create it again and rerun this file.
 
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;  -- gen_random_uuid(), if needed
@@ -14,11 +18,12 @@ CREATE TABLE IF NOT EXISTS source_files (
     file_hash    TEXT,
     doc_type     TEXT,             -- 'markdown' | 'pdf'
     chunk_count  INTEGER NOT NULL DEFAULT 0,
+    is_excluded  BOOLEAN NOT NULL DEFAULT false,
     title        TEXT,
     domain       TEXT,             -- frontmatter domain, or 'timebound_context'
     note_type    TEXT,
     note_status  TEXT,
-    tags         TEXT,
+    tags         TEXT[],
     content_date DATE,             -- set for timebound_context files; else NULL
     last_ingested TIMESTAMPTZ DEFAULT now(),
     created_at   TIMESTAMPTZ DEFAULT now()
