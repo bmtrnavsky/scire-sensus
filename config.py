@@ -100,7 +100,7 @@ EMBED_DIM      = _env_int("EMBED_DIM", 4000)
 EMBED_SEND_DIMENSIONS = _env_bool("EMBED_SEND_DIMENSIONS", True)
 EMBED_BATCH_SIZE = _env_int("EMBED_BATCH_SIZE", 5)
 # OpenRouter-only provider pins; ignored for any other endpoint. Empty = no pin.
-EMBED_PROVIDER_PIN_INGEST = _env("EMBED_PROVIDER_PIN_INGEST", "Nebius")
+EMBED_PROVIDER_PIN_INGEST = _env("EMBED_PROVIDER_PIN_INGEST", "DeepInfra")
 EMBED_PROVIDER_PIN_QUERY  = _env("EMBED_PROVIDER_PIN_QUERY", "DeepInfra")
 
 # Query instruction and document prefix are model-specific. Qwen3-Embedding

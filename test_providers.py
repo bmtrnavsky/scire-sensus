@@ -58,7 +58,7 @@ class DefaultsMatchOriginal(unittest.TestCase):
         kw = post.call_args.kwargs
         self.assertEqual(url, "https://openrouter.ai/api/v1/embeddings")
         self.assertEqual(kw["json"], {"model": "qwen/qwen3-embedding-8b", "input": ["a", "b"],
-                                      "dimensions": 4000, "provider": {"only": ["Nebius"]}})
+                                      "dimensions": 4000, "provider": {"only": ["DeepInfra"]}})
         self.assertEqual(kw["headers"]["Authorization"], "Bearer or-key")
         self.assertEqual(len(vecs), 2)
 
